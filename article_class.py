@@ -1,0 +1,47 @@
+
+class Article:
+    def __init__(self, article_num, fill_rate, customer, emb_length, emb_width, emb_height, emb_needed, emb_type,
+                 factory):
+        self.article_num = article_num
+        self.fill_rate = fill_rate
+        self.customer = customer
+        self.emb_length = emb_length
+        self.emb_width = emb_width
+        self.emb_height = emb_height
+        self.emb_needed = int(emb_needed)
+        self.emb_type = str(emb_type)
+        self.blue_box = self.check_if_blue_box()
+        self.factory = factory
+        # self.project_name = self.assign_project_name()
+
+        if self.emb_length > 3200 or self.emb_width > 3200:
+            print(f"{self.article_num} har för stort emb")
+
+    def check_if_blue_box(self):
+        if 'B' in self.emb_type:
+            return True
+        else:
+            return False
+
+    def assign_project_name(self):
+        projects_names = {
+            '3': '03',
+            '4': 'S/V/XC90',
+            '5': 'XC90',
+            '6': 'XC90 HEV',
+            '9': 'S/V90',
+            '11': 'V90',
+            '14': 'SV90 HEV',
+            '19': 'XC60',
+            '20': 'XC60 HEV',
+            '21': 'S/V60',
+            '22': 'V60',
+            '23': 'S/V60 HEV',
+            '26': 'V216',
+            '31': 'XC40',
+            '32': 'XC40 BEV',
+            '33': 'C40',
+            '46': 'V436'
+        }
+
+        # return projects_names[self.product_code]
