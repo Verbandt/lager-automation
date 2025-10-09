@@ -41,18 +41,18 @@ class Manager:
         self.bricscad = BricscadAutocad(create_if_not_exists=True, visible=True)  # NEW
         self.df: pd.DataFrame = self.import_and_clean_df()
         self.articles = self.create_articles()
-        self.articles_for_racking = {'VS': [], 'VV': []}
         self.racking = {'VS': [], 'VV': []}
-        self.current_rack: Racking = Racking(x=10000, y=10000)
-        self.x_for_next_rack = 10000 + self.current_rack.rack_length
-        self.y_for_next_rack = 10000 + self.current_rack.rack_width
+        self.current_rack: Racking | None = None
+        self.x_for_next_rack = 0
+        self.y_for_next_rack = 0
         self.factories = {}
         self.factory_colors = {
             'VS': (255, 127, 159),
             'VV': (95, 76, 153),
         }
         self.articles_tried_on_current_section = set()
-
+        self.create_new_section = False
+        self.trying_to_create_a_section = False
 
     def import_and_clean_df(self) -> pd.DataFrame:
         df = pd.read_excel(r'C:\Users\KMOLLER2\OneDrive - Volvo Cars\Desktop\Johannes hatar HF\Köpart nya.xlsx',
@@ -101,10 +101,10 @@ class Manager:
         article_num = str(article_num)
         emb = str(emb)
 
-        text_height = width * 0.15
-        text_height2 = width * 0.2
+        text_height = width * 0.1
+        text_height2 = width * 0.1
         text_height3 = width * 0.1
-        second_line_point = APoint(text_point.section_x, text_point.y - text_height2 - 130)
+        second_line_point = APoint(text_point.x, text_point.y - text_height2 - 130)
         third_line_point = APoint(second_line_point.x, second_line_point.y - 180)
 
         self.bricscad.model.AddText(article_num, text_point, text_height)
@@ -126,46 +126,106 @@ class Manager:
         # Apply the color to the line
         line.TrueColor = color
 
-    def create_new_racking(self):
-        self.current_rack = Racking(self.x_for_next_rack, self.y_for_next_rack)
-        self.x_for_next_rack += self.current_rack.rack_length
-        self.y_for_next_rack += self.current_rack.rack_width
+    def create_new_racking(self, factory):
+        color = self.factory_colors[factory]
+        self.current_rack = Racking(self.x_for_next_rack, self.y_for_next_rack, color)
+        self.racking[factory].append(self.current_rack)
 
-    def all_emb_placed(self):
-        for article in self.articles:
+        self.x_for_next_rack += self.current_rack.rack_length
+        # self.y_for_next_rack += self.current_rack.rack_width
+
+    def all_emb_placed(self, articles):
+        for article in articles:
             if article.emb_needed > 0:
                 return False
         return True
 
     def try_to_place_articles_in_section(self, articles):
+        factory = articles[0].factory
+        if not self.current_rack:
+            self.create_new_racking(factory)
+
         for article in articles:
             if article.emb_needed <= 0:
+                self.articles_tried_on_current_section.add(article.article_num)
                 continue
 
-            result = self.current_rack.try_to_add_article_to_racking(article)
-            if result == "succes":
+            result = self.current_rack.try_to_add_article_to_racking(article,
+                                                                     create_new_section=self.create_new_section)
+            if result == "success":
                 self.articles_tried_on_current_section = set()
+                self.trying_to_create_a_section = False
+                self.create_new_section = False
                 article.emb_needed -= 1
             else:
                 self.articles_tried_on_current_section.add(article.article_num)
-                if len(self.articles_tried_on_current_section) == self.articles:
-                    self.create_new_racking()
+                if len(self.articles_tried_on_current_section) == len(articles):
                     self.articles_tried_on_current_section = set()
-                    break
+                    if self.trying_to_create_a_section:
+                        self.create_new_racking(article.factory)
+                        self.trying_to_create_a_section = False
+                        break
+                    else:
+                        self.create_new_section = True
+                        self.trying_to_create_a_section = True
 
     def add_articles_to_racking(self, articles):
-        while not self.all_emb_placed():
+        while not self.all_emb_placed(articles):
             self.try_to_place_articles_in_section(articles)
 
     def place_all_articles_in_racking(self):
         for factory, articles in self.factories.items():
             self.add_articles_to_racking(articles)
+            self.x_for_next_rack = 10000
+            self.y_for_next_rack += 10000
 
     def draw_racking_for_each_factory(self):
         for factory, racking in self.racking.items():
-            self.draw_racking_from_front(racking)
+            # self.draw_racking_from_front(racking, factory)
+            self.draw_racking_from_top(racking, factory)
 
-    def draw_racking_from_front(self, racking):
+    def draw_racking_from_front(self, racking, factory):
+        def draw_side_beams():
+            self.draw_rect(rack.x, rack.y, 100, rack.current_height, rgb)
+            self.draw_rect(rack.x + rack.rack_length - 100, rack.y, 100, rack.current_height, rgb)
+
+        def draw_emb(embs):
+            for emb in embs:
+                self.draw_rect(emb.x, emb.y, emb.length, emb.height, emb.emb_color)
+                center_y = emb.y + emb.height / 1.2
+                text_point = APoint(emb.x + 20, center_y)
+                self.add_text_in_rect(emb.article_num, emb.name, "", text_point, emb.length)
+
+        def draw_sections():
+            for section, properties in rack.sections.items():
+                draw_emb(properties.emb_assigned)
+
+                if properties.beam != 0:
+                    # Draws the beam
+                    self.draw_rect(rack.x + 100, properties.section_y, properties.length, 140, rgb)
+
+
+        rgb = self.factory_colors[factory]
         for rack in racking:
+            draw_side_beams()
+            draw_sections()
 
+    def draw_racking_from_top(self, racking, factory):
+        def draw_rack_outline():
+            self.draw_rect(rack.x + rack.rack_length, rack.y, rack.rack_length, rack.rack_width, rgb)
 
+        rgb = self.factory_colors[factory]
+        for rack in racking:
+            draw_rack_outline()
+
+    def draw_rect(self, base_x: float, base_y: float, width: float, height: float, rgb: tuple[int, int, int]):
+        bl = APoint(base_x, base_y)
+        br = APoint(base_x + width, base_y)
+        tr = APoint(base_x + width, base_y + height)
+        tl = APoint(base_x, base_y + height)
+
+        r, g, b = rgb
+
+        for p1, p2 in [(bl, br), (br, tr), (tr, tl), (tl, bl)]:
+            line = self.bricscad.model.AddLine(p1, p2)
+            self.set_truecolor(line, r, g, b)

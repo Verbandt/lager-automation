@@ -14,6 +14,8 @@ class Article:
         self.factory = factory
         # self.project_name = self.assign_project_name()
 
+        self.rotate_emb_if_needed()
+
         if self.emb_length > 3200 or self.emb_width > 3200:
             print(f"{self.article_num} har för stort emb")
 
@@ -45,3 +47,10 @@ class Article:
         }
 
         # return projects_names[self.product_code]
+
+    def rotate_emb_if_needed(self):
+        if self.emb_length > 1225:
+            emb_length = self.emb_length
+            emb_width = self.emb_width
+            self.emb_length = emb_width
+            self.emb_width = emb_length
