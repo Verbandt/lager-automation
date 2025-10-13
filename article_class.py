@@ -1,7 +1,7 @@
 
 class Article:
     def __init__(self, article_num, fill_rate, customer, emb_length, emb_width, emb_height, emb_needed, emb_type,
-                 factory):
+                 factory, common_part):
         self.article_num = article_num
         self.fill_rate = fill_rate
         self.customer = customer
@@ -9,21 +9,25 @@ class Article:
         self.emb_width = emb_width
         self.emb_height = emb_height
         self.emb_needed = int(emb_needed)
-        self.emb_type = str(emb_type)
-        self.blue_box = self.check_if_blue_box()
+        self.emb_name = str(emb_type)
+        self.emb_type = self.check_emb_type()
         self.factory = factory
         # self.project_name = self.assign_project_name()
+        self.common_part = common_part
 
         self.rotate_emb_if_needed()
+        self.check_if_common_part()
 
         if self.emb_length > 3200 or self.emb_width > 3200:
             print(f"{self.article_num} har för stort emb")
 
-    def check_if_blue_box(self):
-        if 'B' in self.emb_type:
-            return True
+    def check_emb_type(self):
+        if 'b' in self.emb_name.lower():
+            return 'plastic pallet'
+        elif 'v' in self.emb_name.lower():
+            return 'paper pallet'
         else:
-            return False
+            return 'wood pallet'
 
     def assign_project_name(self):
         projects_names = {
@@ -54,3 +58,7 @@ class Article:
             emb_width = self.emb_width
             self.emb_length = emb_width
             self.emb_width = emb_length
+
+    def check_if_common_part(self):
+        if self.common_part == "Ja":
+            self.factory = "Common"
