@@ -1,4 +1,9 @@
-from custom_exceptions import FailedSectionLength, FailedSectionHeight, FailedHeightLimit
+from custom_exceptions import FailedSectionLength, FailedSectionHeight, FailedHeightLimit, FailedBiggerThanL4OnShelf
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from cost_manager import RacksCost
 
 
 class Emb:
@@ -12,7 +17,7 @@ class Emb:
         self.emb_type = emb_type
         self.emb_color = self.set_color()
 
-    def set_color(self) -> tuple[int, int , int]:
+    def set_color(self) -> tuple[int, int, int]:
         if self.emb_type == "plastic pallet":
             return 45, 94, 214
         elif self.emb_type == "paper pallet":
@@ -20,36 +25,67 @@ class Emb:
         else:
             return 217, 168, 43
 
-class Racking:
-    def __init__(self, x, y, rgb, factory):
+
+class Section:
+    def __init__(self, x, y, rgb, factory, racks_cost, article_type: str, type_of_beam):
+        self.racks_cost: RacksCost = racks_cost
         self.sections = []
-        self.current_section: Section | None = None
+        self.current_shelf: Shelf | None = None
         self.articlesNbr_assigned = set()
         self.emb_assigned = set()
         self.rgb: tuple[int, int, int] = rgb
+        self.article_type = article_type
 
-        self.rack_length = 3700
-        self.rack_width = 1200
+        self.type_of_beam = type_of_beam
+        self.beam_height = None
 
-        self.height_limits_per_factory = {'VS': 5740, 'VV': 10000, 'Common': 10000}
+        self.rack_length = None
+        self.rack_width = None
+        self.shelf_inner_length = None
+
+        self.height_limits_per_factory = {'VS': 7000, 'VV': 10000, 'Common': 10000}
         self.height_limit = self.assign_height_limit(factory)
-
-        self.section_inner_length = 3600
+        self.shelf_heights = {'L1-L3': 766, 'L4': 966}
         self.current_height = 0
         self.space_above_emb = 150
-        self.space_inbetween_emb = 40
-        self.beam_height = 140
+        self.space_inbetween_emb = 60
 
         self.x = x
         self.y = y
         self.section_y = self.y
 
+        self.weight = 0
+        self.on_floor_shelf = True
+
+        self.set_section_properties()
+
+    def set_section_properties(self) -> None:
+        if self.type_of_beam == "beam_3600":
+            self.beam_height = 140
+            self.shelf_inner_length = 3600
+        elif self.type_of_beam == "beam_1900":
+            self.beam_height = 100
+            self.shelf_inner_length = 1900
+
+        self.rack_length = self.shelf_inner_length + 90
+        self.rack_width = 1470 if self.article_type == "g_emb" else 1200
+
+    def decide_height_for_shelf(self, height) -> int:
+        if height <= 766:
+            new_height = self.shelf_heights['L1-L3']
+        elif height <= 966:
+            new_height = self.shelf_heights['L4']
+        else:
+            new_height = height
+
+        return new_height + self.space_above_emb
+
     def assign_height_limit(self, factory: str) -> bool:
         return self.height_limits_per_factory[factory]
 
-    def try_to_add_article_to_racking(self, article, create_new_section) -> str:
+    def try_to_add_article_to_section(self, article, create_new_section) -> str:
         try:
-            self.add_article_to_racking(article, create_new_section)
+            self.add_article_to_section(article, create_new_section)
             return "success"
 
         except FailedSectionLength:
@@ -58,36 +94,49 @@ class Racking:
             return "failed_section_height"
         except FailedHeightLimit:
             return "failed_height_limit"
+        except FailedBiggerThanL4OnShelf:
+            return "failed_bigger_than_l4_on_shelf"
 
-    def add_article_to_racking(self, article, create_new_section) -> None:
-        height_to_add = article.emb_height + self.space_above_emb
+    def add_article_to_section(self, article, create_new_section) -> None:
+        if create_new_section and len(self.sections) > 0:
+            self.on_floor_shelf = False
+        if article.emb_height > self.shelf_heights['L4']:
+            if not self.on_floor_shelf:
+                raise FailedBiggerThanL4OnShelf
 
         if not self.sections or create_new_section:
+            height_to_add = self.decide_height_for_shelf(article.emb_height)
+
             beam_height = 0 if self.current_height == 0 else self.beam_height
-            self.create_new_section(height_to_add + beam_height)
+            self.create_new_shelf(height_to_add + beam_height)
             self.current_height += height_to_add + beam_height
             self.section_y += height_to_add + beam_height
 
-        self.current_section.add_article_to_section(article)
+        self.current_shelf.add_article_to_shelf(article)
         self.articlesNbr_assigned.add(article.article_num)
         self.emb_assigned.add(article.emb_name)
 
-    def create_new_section(self, height) -> None:
+        if len(self.sections) > 1:
+            self.weight += article.brutto_weight
+
+    def create_new_shelf(self, height) -> None:
         if self.current_height == 0:
             beam_height = 0
         else:
-            beam_height = 140
+            beam_height = self.beam_height
 
         if self.current_height + height + beam_height > self.height_limit:
             raise FailedHeightLimit
 
-        self.current_section = Section(length=self.section_inner_length, height=height, beam=beam_height,
-                                       x=self.x, y=self.section_y, space_above_emb=self.space_above_emb,
-                                       space_inbetween_emb=self.space_inbetween_emb, height_limit=self.height_limit)
-        self.sections.append(self.current_section)
+        self.current_shelf = Shelf(length=self.shelf_inner_length, height=height, beam=beam_height,
+                                   x=self.x, y=self.section_y, space_above_emb=self.space_above_emb,
+                                   space_inbetween_emb=self.space_inbetween_emb, height_limit=self.height_limit)
+        self.sections.append(self.current_shelf)
+        self.racks_cost.add_a_shelf_level(back_cover=False, type_of_beam=self.type_of_beam,
+                                          beam_length=self.shelf_inner_length)
 
 
-class Section:
+class Shelf:
     def __init__(self, length, height, beam, x, y, space_above_emb, space_inbetween_emb, height_limit):
         self.articlesNbr_assigned = set()
         self.emb_assigned = []
@@ -99,13 +148,12 @@ class Section:
         self.height_limit = height_limit
         self.beam = beam
 
-        self.section_x = x + 100 + self.space_inbetween_emb # Är bredden på sidobalken + mellanrummet i sidleds
+        self.section_x = x + 100 + self.space_inbetween_emb  # Är bredden på sidobalken + mellanrummet i sidleds
         self.section_y = y
         self.emb_x = self.section_x
         self.emb_y = y + beam
 
-
-    def add_article_to_section(self, article) -> None:
+    def add_article_to_shelf(self, article) -> None:
         article_number = article.article_num
         emb = article.emb_name
         emb_width = article.emb_width
@@ -129,4 +177,3 @@ class Section:
 
         elif emb_height + self.space_above_emb + self.beam > self.height:
             raise FailedSectionHeight
-

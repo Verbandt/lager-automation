@@ -8,3 +8,6 @@ class FailedSectionHeight(Exception):
 
 class FailedHeightLimit(Exception):
     pass
+
+class FailedBiggerThanL4OnShelf(Exception):
+    pass

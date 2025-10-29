@@ -1,10 +1,14 @@
+import pprint
+
 import pandas as pd
 import comtypes.client as cc
 import pythoncom
 from pyautocad import Autocad, APoint
+from collections import defaultdict
 
 from article_class import Article
-from racks import Racking
+from racks import Section
+from cost_manager import RacksCost
 
 
 class BricscadAutocad(Autocad):
@@ -36,26 +40,37 @@ class BricscadAutocad(Autocad):
 
 
 class Manager:
-    def __init__(self, front_view):
+    def __init__(self):
         pythoncom.CoInitialize()
         self.bricscad = BricscadAutocad(create_if_not_exists=True, visible=True)  # NEW
-        self.df: pd.DataFrame = self.import_and_clean_df()
-        self.articles = self.create_articles()
+        self.racks_cost = RacksCost()
+
         self.racking = {'VS': [], 'VV': [], 'Common': []}
-        self.current_rack: Racking | None = None
-        self.x_for_next_rack = 15000
-        self.y_for_next_rack = 20000
-        self.factories = {}
+        self.current_section: Section | None = None
+        self.x_for_next_section = 15000
+        self.y_for_next_section = 20000
+        self.factories = defaultdict(lambda: defaultdict(list))
         self.factory_colors = {
             'VS': (255, 127, 159),
             'VV': (95, 76, 153),
             'Common': (61, 212, 36)
         }
         self.articles_tried_on_current_section = set()
-        self.create_new_section = False
-        self.created_a_new_racking = False
+        self.create_new_shelf = False
+        self.created_a_new_section = False
 
         self.emb_placed = 0
+        self.emb_type_counter = defaultdict(lambda: defaultdict(int))
+
+        self.df: pd.DataFrame = self.import_and_clean_df()
+        self.normal_articles, self.g_emb_articles = self.create_articles()
+        # self.g_emb_articles = []  # Ta väck senare
+        self.all_articles = {'normal': self.normal_articles,
+                             'g_emb': self.g_emb_articles}
+
+    def count_emb_type(self, emb_type, emb_needed, factory, common_part) -> None:
+        factory = 'Common part' if common_part == "Ja" else factory
+        self.emb_type_counter[factory][emb_type] += emb_needed
 
     def import_and_clean_df(self) -> pd.DataFrame:
         df = pd.read_excel(r'C:\Users\KMOLLER2\OneDrive - Volvo Cars\Desktop\Johannes hatar HF\Köpart nya.xlsx',
@@ -76,16 +91,15 @@ class Manager:
         return df
 
     def assign_articles_based_on_factory(self):
-        for article in self.articles:
-            if article.factory not in self.factories:
-                self.factories[article.factory] = []
-            self.factories[article.factory].append(article)
+        for article_list, articles in self.all_articles.items():
+            for article in articles:
+                self.factories[article.factory][article_list].append(article)
 
-    def create_articles(self):
-        articles = []
+    def create_articles(self) -> tuple[list[Article], list[Article]]:
+        all_articles = []
 
         for article, row in self.df.iterrows():
-            articles.append(Article(
+            all_articles.append(Article(
                 article_num=row['ARTNR'],
                 fill_rate=row['ANTALIEMB'],
                 customer=row['LEVNR1'],
@@ -95,11 +109,16 @@ class Manager:
                 emb_needed=row['Säkerthetslager + marginal'],
                 emb_type=row['EMBTYP'],
                 factory=row['Ovan Artikel Fabrik'],
-                common_part=row['Common part']
+                common_part=row['Common part'],
+                brutto_weight=row['Emb brutto vikt']
             )
-        )
-        articles = sorted(articles, key=lambda a: (a.emb_height, a.emb_needed), reverse=True)
-        return articles
+            )
+
+        all_articles = sorted(all_articles, key=lambda a: (a.emb_height, a.emb_needed), reverse=True)
+        g_emb_articles = [a for a in all_articles if a.emb_length in (1491, 1450)]
+        normal_articles = [a for a in all_articles if a.emb_length not in (1491, 1450)]
+
+        return normal_articles, g_emb_articles
 
     def add_text_in_rect(self, article_num, emb, project_name, text_point, width):
         article_num = str(article_num)
@@ -130,12 +149,23 @@ class Manager:
         # Apply the color to the line
         line.TrueColor = color
 
-    def create_new_racking(self, factory):
-        color = self.factory_colors[factory]
-        self.current_rack = Racking(self.x_for_next_rack, self.y_for_next_rack, color, factory)
-        self.racking[factory].append(self.current_rack)
+    def create_new_section(self, factory, article_type):
+        if factory == "VS":
+            rack_type = "medium_frame_6m"
+            double_frames = False
+            type_of_beam = "beam_3600"
+        else:
+            rack_type = "heavy_frame_5m"
+            double_frames = True
+            type_of_beam = "beam_1900"
 
-        self.x_for_next_rack += self.current_rack.rack_length
+        color = self.factory_colors[factory]
+        self.current_section = Section(self.x_for_next_section, self.y_for_next_section, color, factory,
+                                       self.racks_cost, article_type, type_of_beam=type_of_beam)
+        self.racking[factory].append(self.current_section)
+        self.x_for_next_section += self.current_section.rack_length
+
+        self.racks_cost.add_a_new_section(back_cover=False, type_of_frame=rack_type, double_frames=double_frames)
 
     def all_emb_placed(self, articles):
         for article in articles:
@@ -143,25 +173,25 @@ class Manager:
                 return False
         return True
 
-    def try_to_place_articles_in_section(self, articles):
+    def try_to_place_articles_in_section(self, articles, article_type):
         factory = articles[0].factory
-        if not self.current_rack:
-            self.create_new_racking(factory)
+        if not self.current_section:
+            self.create_new_section(factory, article_type)
 
         for article in articles:
-            if self.created_a_new_racking:
-                self.created_a_new_racking = False
+            if self.created_a_new_section:
+                self.created_a_new_section = False
                 break
             elif article.emb_needed <= 0:
                 self.articles_tried_on_current_section.add(article.article_num)
                 continue
 
             for emb in range(article.emb_needed):
-                result = self.current_rack.try_to_add_article_to_racking(article,
-                                                                         create_new_section=self.create_new_section)
+                result = self.current_section.try_to_add_article_to_section(article,
+                                                                            create_new_section=self.create_new_shelf)
                 if result == "success":
                     self.articles_tried_on_current_section = set()
-                    self.create_new_section = False
+                    self.create_new_shelf = False
                     article.emb_needed -= 1
                     self.emb_placed += 1
                 else:
@@ -169,35 +199,35 @@ class Manager:
                     self.articles_tried_on_current_section.add(article.article_num)
                     if len(self.articles_tried_on_current_section) == len(articles):
                         self.articles_tried_on_current_section = set()
-                        if self.create_new_section:
-                            self.create_new_racking(article.factory)
-                            self.created_a_new_racking = True
+                        if self.create_new_shelf:
+                            self.create_new_section(article.factory, article_type)
+                            self.created_a_new_section = True
                         else:
-                            self.create_new_section = True
+                            self.create_new_shelf = True
                         break
 
-    def add_articles_to_racking(self, articles):
+    def add_articles_to_racking(self, articles, article_type):
         while not self.all_emb_placed(articles):
-            self.try_to_place_articles_in_section(articles)
+            self.try_to_place_articles_in_section(articles, article_type)
         self.articles_tried_on_current_section = set()
-        self.current_rack = None
+        self.current_section = None
 
     def place_all_articles_in_racking(self):
-        for factory, articles in self.factories.items():
-            self.add_articles_to_racking(articles)
-            self.x_for_next_rack = 10000
-            self.y_for_next_rack += 20000
+        for factory, article_list in self.factories.items():
+            for article_type, articles in article_list.items():
+                self.add_articles_to_racking(articles, article_type)
+            self.x_for_next_section = 10000
+            self.y_for_next_section += 20000
 
     def draw_racking_for_each_factory(self):
         for factory, racking in self.racking.items():
             self.draw_racking_from_front(racking, factory)
             self.draw_racking_from_top(racking, factory)
 
-
     def draw_racking_from_front(self, racking, factory):
         def draw_side_beams():
-            self.draw_rect(rack.x, rack.y, 100, rack.current_height, rgb)
-            self.draw_rect(rack.x + rack.rack_length, rack.y, 100, rack.current_height, rgb)
+            self.draw_rect(rack.x, rack.y, 90, rack.current_height, rgb)
+            self.draw_rect(rack.x + rack.rack_length, rack.y, 90, rack.current_height, rgb)
 
         def draw_emb(embs):
             for emb in embs:
@@ -212,12 +242,17 @@ class Manager:
 
                 if section.beam != 0:
                     # Draws the beam
-                    self.draw_rect(rack.x + 100, section.section_y, section.length, 140, rgb)
+                    self.draw_rect(rack.x + 90, section.section_y, section.length, rack.beam_height, rgb)
+
+        def draw_rack_weight():
+            text_point = APoint(rack.x + 1000, rack.y - 1000)
+            self.add_text_in_rect(f"{round(rack.weight)}kg", "", "", text_point, rack.rack_length)
 
         rgb = self.factory_colors[factory]
         for rack in racking:
             draw_side_beams()
             draw_sections()
+            draw_rack_weight()
 
     def draw_racking_from_top(self, racking, factory):
 
